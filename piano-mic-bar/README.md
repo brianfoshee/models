@@ -3,17 +3,24 @@
 End brackets for a microphone bar across a Yamaha U1 upright piano. The bar is
 a wooden closet rod; a printed bracket on each end hooks over the top edge of a
 side panel, lined with rubber, and the lid still closes on top. Two AKG C414s
-will mount on the rod (holders not designed yet).
+in H85 shock mounts screw onto printed collars that slide along the rod and
+lock with a thumbscrew. `stud_angle` sets which way the mic bolt points
+(0 is straight down, 90 toward the front) and `thumb_angle` the thumbscrew;
+the defaults are down and toward the back.
 
 ## Files
 
 - `piano-mic-bar.scad` — source. `view` switches between `assembly`,
-  `section` (cut through a bracket, looking from the front) and `print`.
+  `exploded`, `section` (cut through a bracket, looking from the front) and
+  `print`; `part` picks `bracket` or `collar` in print view.
 - `piano-mic-bar.3mf` — one bracket, for a test fit. Set `copies = 2` for
   both on one plate.
+- `piano-mic-bar-collar.3mf` — one collar with its mic bolt, thumbscrew and
+  nut. `copies = 2` for two sets.
 - `piano-mic-bar.usdz` — the bar in the piano's side panels, lid hidden, for
-  AR Quick Look.
-- `piano-mic-bar-parts.usdz` — the print plate.
+  AR Quick Look. `piano-mic-bar-exploded.usdz` — the same, pulled apart.
+- `piano-mic-bar-parts.usdz` — the bracket print plate;
+  `piano-mic-bar-collar.usdz` — the collar print plate.
 - The `.stl` files are the same views, for viewing on GitHub.
 
 ## Measurements
@@ -35,6 +42,15 @@ The rod is an Everbilt oak closet rod, sold as 1.3 in. **Measure it** and set
   along its top. Use tree supports, on build plate only, so none end up in the
   U's opening.
 
+- The collar prints with the rod's axis vertical. The bolt head's and nut's
+  pockets inside it have short bridged roofs; the bolt and thumbscrew holes
+  through its lugs are round and sag a little at the top, inside their
+  clearance. No supports.
+- The mic bolt (5/8"-27, 12.7 mm of thread like a commercial stud) and the
+  thumbscrew (M8) print head down so their threads come out round. Fine
+  layers (0.12 mm) help the 5/8"-27's 0.94 mm pitch. If the H85 binds or is
+  loose, change `thread_clearance` (0.15 mm) and reprint just the bolt.
+
 ## Hardware
 
 - 2 × #8 × 1-1/2 in flat-head (82°) wood screws.
@@ -46,12 +62,16 @@ The rod is an Everbilt oak closet rod, sold as 1.3 in. **Measure it** and set
    the inside width where the bar will sit, front and back, and cut 1–2 mm
    short; the rubber takes up the gap. The `assembly` view echoes the length.
 2. Drill a 1/8 in pilot hole in the centre of each end of the rod.
-3. Push a bracket onto each end and screw through the countersunk hole into
+3. Drop the mic bolt's head into the pocket inside each collar's bolt lug, so
+   the thread comes out through it, and the nut into the pocket in the
+   thumbscrew lug. Slide the collars onto the rod; the rod holds both in, and the hex
+   pockets stop them turning. Screw the thumbscrew into the nut from outside.
+4. Push a bracket onto each end and screw through the countersunk hole into
    the rod. The two brackets are the same part, turned 180° to each other.
-4. Cut and glue the rubber, all 38.4 mm wide (along the panel), per bracket:
+5. Cut and glue the rubber, all 38.4 mm wide (along the panel), per bracket:
    - on top of the U: 32.4 mm
    - inside the U's top, on the panel's edge: 26.4 mm
    - inside the outer leg: 15 mm
    - inside the inner leg, over the screw head: 61 mm
-5. Lower the bar in so both U's hook over the side panels. The closed lid
+6. Lower the bar in so both U's hook over the side panels. The closed lid
    sits 5.2 mm higher, on the brackets.
