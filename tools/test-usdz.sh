@@ -92,6 +92,19 @@ assert len(colors) == 3 and all(abs(a - b) < 1e-3 for c, e in zip(colors, expect
     f"colors {colors} != {expected}"
 ' || fail "colors"
 
+# A saved plate keeps separate parts even when they share a material.
+printf 'color("red") cube(10); color("red") translate([30,0,0]) cube(10);\n' >"$tmp/plate.scad"
+openscad --backend manifold --enable=lazy-union -q -o "$tmp/plate.3mf" "$tmp/plate.scad"
+swift -O "$here/usdz.swift" "$tmp/plate.3mf" >"$tmp/plate.log"
+grep -q '24 triangles, 1 colour$' "$tmp/plate.log" || fail "shared colour count"
+check_usdz "$tmp/plate.usdz" "-20 20 0 10 -5 5"
+usdcat "$tmp/plate.usdz" | python3 -c '
+import sys
+s = sys.stdin.read()
+assert s.count("def Mesh ") == 2 and "inputs:diffuseColor = (1, 0, 0)" in s
+' || fail "3MF plate objects and colour"
+unzip -Z1 "$tmp/plate.usdz" | grep -q '\.usdc$' || fail "binary USD layer"
+
 # Two materials with the same RGB can have different opacity.
 printf 'color("#1a1a1a", 0.35) cube(10); color("#1a1a1a") translate([20,0,0]) cube(5);\n' >"$tmp/alpha.scad"
 swift "$here/usdz.swift" "$tmp/alpha.scad" >/dev/null
