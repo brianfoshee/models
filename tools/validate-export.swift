@@ -1,5 +1,5 @@
-// Validate OpenSCAD STL and 3MF exports in millimetres, independently of print orientation.
-// Usage: swift -O tools/validate-export.swift <file.stl|file.3mf> ...
+// Validate STL, OpenSCAD 3MF and Bambu Studio plate exports in millimetres, independently of print orientation.
+// Usage: swift -O tools/validate-export.swift [--json] <file.stl|file.3mf> ...
 import Foundation
 import simd
 
@@ -10,7 +10,9 @@ struct Invalid: Error, CustomStringConvertible {
 
 typealias Point = SIMD3<Double>
 
-struct Summary {
+struct Summary: Encodable {
+  var member: String?
+  var transform: [SIMD4<Double>]?
   var low = Point(repeating: .infinity)
   var high = Point(repeating: -.infinity)
   var triangles = 0
@@ -128,7 +130,7 @@ func readSTL(_ url: URL) throws -> Summary {
   return try mesh.checked()
 }
 
-// Read the OpenSCAD package members without extracting paths from the archive.
+// Read the 3MF package members without extracting paths from the archive.
 func member(_ name: String, in archive: URL) throws -> Data {
   let process = Process()
   process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
@@ -144,10 +146,37 @@ func member(_ name: String, in archive: URL) throws -> Data {
   return data
 }
 
-// OpenSCAD writes one indexed mesh per object, referenced directly by the build.
+// 3MF lists the three basis vectors followed by the translation.
+func transform(_ text: String?) throws -> simd_double4x4 {
+  guard let text else { return matrix_identity_double4x4 }
+  let fields = text.split(whereSeparator: \.isWhitespace)
+  let v = fields.compactMap { Double($0) }
+  guard fields.count == 12, v.count == 12, v.allSatisfy(\.isFinite) else { throw Invalid("invalid transform") }
+  let m = simd_double4x4(
+    SIMD4(v[0], v[1], v[2], 0), SIMD4(v[3], v[4], v[5], 0),
+    SIMD4(v[6], v[7], v[8], 0), SIMD4(v[9], v[10], v[11], 1))
+  guard m.determinant.isFinite, m.determinant > 0 else { throw Invalid("singular or mirrored transform") }
+  return m
+}
+
+// Bambu Studio exports one external mesh per object for our single-material plates.
+struct Component {
+  let member: String
+  let id: Int
+  let placement: simd_double4x4
+}
+
+enum Object {
+  case direct(Summary)
+  case external(Component)
+}
+
 final class Model: NSObject, XMLParserDelegate {
-  var objects: [Int: Summary] = [:]
-  var items: [Summary] = []
+  var objects: [Int: Object] = [:]
+  var items: [(Int, simd_double4x4)] = []
+  var placement: simd_double4x4?
+  var component: Component?
+  var hasMesh = false
   var mesh = Mesh()
   var objectID: Int?
   var used = Set<Int>()
@@ -203,22 +232,43 @@ final class Model: NSObject, XMLParserDelegate {
         try checkMaterial("pindex")
         objectID = id
         mesh = Mesh()
-      case "mesh", "vertices", "triangles":
-        guard path.last == (name == "mesh" ? "object" : "mesh") else { throw Invalid("unexpected \(name)") }
+        component = nil
+        hasMesh = false
+      case "mesh":
+        guard path.last == "object", !hasMesh, component == nil else { throw Invalid("unexpected mesh") }
+        hasMesh = true
+      case "vertices", "triangles":
+        guard path.last == "mesh" else { throw Invalid("unexpected \(name)") }
       case "vertex":
         guard path.last == "vertices" else { throw Invalid("unexpected vertex") }
-        try mesh.vertex(Point(coordinate("x"), coordinate("y"), coordinate("z")))
+        var p = try Point(coordinate("x"), coordinate("y"), coordinate("z"))
+        if let placement {
+          let world = placement * SIMD4(p, 1)
+          p = Point(world.x, world.y, world.z)
+        }
+        try mesh.vertex(p)
       case "triangle":
         guard path.last == "triangles" else { throw Invalid("unexpected triangle") }
         try checkMaterial("p1")
         try mesh.triangle(number("v1"), number("v2"), number("v3"))
-      case "components": throw Invalid("3MF components are unsupported")
+      case "components":
+        guard path.last == "object", placement == nil, !hasMesh else { throw Invalid("unexpected components") }
+      case "component":
+        guard path.last == "components", component == nil, let file = a["p:path"],
+          file.wholeMatch(of: #/\/3D\/Objects\/object_[0-9]+\.model/#) != nil
+        else { throw Invalid("expected one external Bambu component") }
+        component = try Component(
+          member: String(file.dropFirst()), id: number("objectid"), placement: transform(a["transform"]))
       case "item":
         let id = try number("objectid")
-        guard path == ["model", "build"], let object = objects[id] else { throw Invalid("missing build object \(id)") }
-        guard a["transform"] == nil else { throw Invalid("3MF build transforms are unsupported") }
+        guard path == ["model", "build"], let object = objects[id], placement == nil else {
+          throw Invalid("missing build object \(id)")
+        }
+        if case .direct = object, a["transform"] != nil {
+          throw Invalid("direct mesh build transforms are unsupported")
+        }
         used.insert(id)
-        items.append(object)
+        items.append((id, try transform(a["transform"])))
       default: break
       }
       path.append(name)
@@ -230,7 +280,13 @@ final class Model: NSObject, XMLParserDelegate {
 
   func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
     if name == "object", let id = objectID {
-      do { objects[id] = try mesh.checked() } catch {
+      do {
+        if let component {
+          objects[id] = .external(component)
+        } else {
+          objects[id] = .direct(try mesh.checked())
+        }
+      } catch {
         failure = Invalid("object \(id): \(error)")
         parser.abortParsing()
       }
@@ -238,6 +294,18 @@ final class Model: NSObject, XMLParserDelegate {
     }
     path.removeLast()
   }
+}
+
+func parseModel(_ data: Data, placement: simd_double4x4? = nil) throws -> Model {
+  let parser = XMLParser(data: data)
+  let model = Model()
+  model.placement = placement
+  parser.shouldProcessNamespaces = true
+  parser.delegate = model
+  let parsed = parser.parse()
+  if let failure = model.failure { throw failure }
+  guard parsed, parser.parserError == nil else { throw Invalid("invalid model XML at line \(parser.lineNumber)") }
+  return model
 }
 
 func read3MF(_ url: URL) throws -> [Summary] {
@@ -251,22 +319,32 @@ func read3MF(_ url: URL) throws -> [Summary] {
     try types.nodes(
       forXPath: "//*[@Extension='model' and @ContentType='application/vnd.ms-package.3dmanufacturing-3dmodel+xml']"
     ).count == 1
-  else { throw Invalid("invalid OpenSCAD package relationships or content types") }
-  let parser = XMLParser(data: try member("3D/3dmodel.model", in: url))
-  let model = Model()
-  parser.shouldProcessNamespaces = true
-  parser.delegate = model
-  let parsed = parser.parse()
-  if let failure = model.failure { throw failure }
-  guard parsed, parser.parserError == nil else { throw Invalid("invalid model XML at line \(parser.lineNumber)") }
+  else { throw Invalid("invalid 3MF package relationships or content types") }
+  let model = try parseModel(member("3D/3dmodel.model", in: url))
   guard !model.items.isEmpty else { throw Invalid("empty build") }
   guard model.used.count == model.objects.count else { throw Invalid("unused object missing from build") }
-  return model.items
+  return try model.items.map { id, placement in
+    switch model.objects[id]! {
+    case .direct(let summary): return summary
+    case .external(let component):
+      let matrix = placement * component.placement
+      let part = try parseModel(member(component.member, in: url), placement: matrix)
+      guard part.objects.count == 1, case .direct(var summary) = part.objects[component.id] else {
+        throw Invalid("expected object \(component.id) in \(component.member)")
+      }
+      summary.member = component.member
+      summary.transform = (0..<4).map { matrix[$0] }
+      return summary
+    }
+  }
 }
 
-let files = CommandLine.arguments.dropFirst()
-if files.isEmpty {
-  FileHandle.standardError.write(Data("usage: swift -O tools/validate-export.swift <file.stl|file.3mf> ...\n".utf8))
+var files = CommandLine.arguments.dropFirst()
+let json = files.first == "--json"
+if json { files = files.dropFirst() }
+if files.isEmpty || (json && files.count != 1) {
+  FileHandle.standardError.write(
+    Data("usage: swift -O tools/validate-export.swift [--json] <file.stl|file.3mf> ...\n".utf8))
   exit(1)
 }
 var failed = false
@@ -279,6 +357,10 @@ for file in files {
     case "stl": objects = [try readSTL(url)]
     default: throw Invalid("expected .stl or .3mf")
     }
+    if json {
+      FileHandle.standardOutput.write(try JSONEncoder().encode(objects))
+      continue
+    }
     var total = Summary()
     for object in objects {
       total.include(object.low)
@@ -290,7 +372,8 @@ for file in files {
     let noun = objects.count == 1 ? "object" : "objects"
     print("OK \(file): \(objects.count) \(noun), \(total.triangles) triangles, \(dimensions)")
   } catch {
-    print("ERROR \(file): \(error)")
+    let log = json ? FileHandle.standardError : FileHandle.standardOutput
+    log.write(Data("ERROR \(file): \(error)\n".utf8))
     failed = true
   }
 }

@@ -56,11 +56,33 @@ package("transform", xml.replace(b'<item ', b'<item transform="1 0 0 0 1 0 0 0 1
 package("units", xml.replace(b'millimeter', b'inch'))
 package("missing", xml, "_rels/.rels")
 package("broken", xml[:-14])
+
+# Wrap an actual exported cube in Bambu's external component layout.
+member = "3D/Objects/object_1.model"
+root = xml[:xml.index(b"<resources>")]
+cube = re.search(rb"<object .*?</object>", xml, re.S)[0]
+oid = re.search(rb'id="(\d+)"', cube)[1]
+part = xml[:xml.index(b"<object ")] + cube + b"</resources><build/></model>"
+plate = root + b"""<resources><object id="8"><components>
+<component xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
+ p:path="/3D/Objects/object_1.model" objectid="%s" transform="1 0 0 0 1 0 0 0 1 5 0 0"/>
+</components></object></resources><build>
+<item objectid="8" transform="0 1 0 -1 0 0 0 0 1 30 0 0"/>
+<item objectid="8" transform="1 0 0 0 1 0 0 0 1 0 25 0"/>
+</build></model>""" % oid
+package("absent", plate)
+entries[member] = part
+package("external", plate)
+package("wrong-part", plate.replace(b'objectid="' + oid + b'"', b'objectid="99"', 1))
+package("singular", plate.replace(b"0 0 1 5", b"0 0 0 5"))
+entries[member] = re.sub(rb'v1="\d+"', b'v1="999"', part, count=1)
+package("damaged-part", plate)
 PY
 
 status=0
 swift -O "$here/validate-export.swift" open.stl repeated.stl flipped.stl collapsed.stl nan.stl short.stl bad.stl \
-  index.3mf build.3mf material.3mf unused.3mf transform.3mf units.3mf missing.3mf broken.3mf plate.3mf >log 2>&1 || status=$?
+  index.3mf build.3mf material.3mf unused.3mf transform.3mf units.3mf missing.3mf broken.3mf plate.3mf \
+  external.3mf absent.3mf wrong-part.3mf singular.3mf damaged-part.3mf >log 2>&1 || status=$?
 [ "$status" -eq 1 ] || fail "bad exports should exit 1"
 expect() {
   grep -Eq "^ERROR .*$1.*$2" log || fail "$1: expected $2"
@@ -80,7 +102,21 @@ expect transform.3mf 'transform'
 expect units.3mf 'millimeter'
 expect missing.3mf 'rels'
 expect broken.3mf 'XML'
+grep -q 'OK external.3mf.*2 objects, 24 triangles, 25.00 x 30.00 x 10.00 mm' log || fail "component transforms"
+expect absent.3mf 'object_1.model'
+expect wrong-part.3mf 'object 99'
+expect singular.3mf 'transform'
+expect damaged-part.3mf 'index'
 grep -q '^OK .*plate.3mf' log || fail "continue after invalid files"
+swift -O "$here/validate-export.swift" --json external.3mf >log || fail "placement report"
+python3 - <<'PYTHON'
+import json
+a, b = json.load(open("log"))
+assert a["member"] == b["member"] == "3D/Objects/object_1.model"
+assert a["transform"][3] == [30, 5, 0, 1] and b["transform"][3] == [5, 25, 0, 1]
+assert a["triangles"] == b["triangles"] == 12
+PYTHON
+
 # Check the print layouts both on disk and after re-exporting from source.
 mkdir rendered
 set --

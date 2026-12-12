@@ -1,4 +1,4 @@
-// Converts a model (.scad, .stl, .obj, .ply) to a USDZ for AR Quick Look on iOS.
+// Converts a model (.scad, .3mf, .stl, .obj, .ply) to a USDZ for AR Quick Look on iOS.
 // Usage: swift tools/usdz.swift [-D name=value]... <input> [output.usdz]
 // -D is passed through to OpenSCAD to override a .scad file's parameters.
 //
@@ -24,10 +24,11 @@ func die(_ message: String) -> Never {
   exit(1)
 }
 
-func run(_ args: [String], in dir: URL? = nil) {
+func run(_ args: [String], in dir: URL? = nil, stdout: FileHandle? = nil) {
   let p = Process()
   p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
   p.arguments = args
+  if let stdout { p.standardOutput = stdout }
   if let dir { p.currentDirectoryURL = dir }
   let log = Pipe()
   p.standardError = log
@@ -62,7 +63,8 @@ while !remaining.isEmpty {
 }
 guard (1...2).contains(args.count) else { die(usage) }
 let input = URL(fileURLWithPath: args.first!)
-let output = args.count == 2
+let output =
+  args.count == 2
   ? URL(fileURLWithPath: args.last!)
   : input.deletingPathExtension().appendingPathExtension("usdz")
 if !defines.isEmpty && input.pathExtension.lowercased() != "scad" {
@@ -99,7 +101,7 @@ struct Group {
   }
 }
 
-var groups: [Group] = [] // in order of first appearance
+var groups: [Group] = []  // in order of first appearance
 var groupIndex: [SIMD4<Float>: Int] = [:]
 
 // Adds a Z-up triangle to its colour's group, converting it to Y-up
@@ -108,11 +110,13 @@ func addTriangle(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, color:
   guard a != b, a != c, b != c else { return }
   // Z-up -> Y-up: rotate -90 degrees about X
   func yUp(_ p: SIMD3<Float>) -> SIMD3<Float> { SIMD3(p.x, p.z, -p.y) }
-  let g = groupIndex[color] ?? {
-    groups.append(Group(color: color))
-    groupIndex[color] = groups.count - 1
-    return groups.count - 1
-  }()
+  let g =
+    groupIndex[color]
+    ?? {
+      groups.append(Group(color: color))
+      groupIndex[color] = groups.count - 1
+      return groups.count - 1
+    }()
   groups[g].triangles.append(SIMD3(groups[g].weld(yUp(a)), groups[g].weld(yUp(b)), groups[g].weld(yUp(c))))
 }
 
@@ -168,13 +172,17 @@ let cutFaceColor = "#9DCB51"
 // Reads the objects, vertices, triangles and base materials OpenSCAD writes. OpenSCAD
 // sets a triangle's colour with pid/p1; triangles without p1 are uncoloured.
 final class ThreeMFReader: NSObject, XMLParserDelegate {
-  var baseColors: [String: [SIMD4<Float>]] = [:] // basematerials id -> colour per index
+  var baseColors: [String: [SIMD4<Float>]] = [:]  // basematerials id -> colour per index
   var currentBasesID: String?
   var vertices: [SIMD3<Float>] = []
+  var placement: simd_double4x4?
+  var buildIDs = Set<String>()
   var failure: String?
 
-  func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
-              qualifiedName: String?, attributes a: [String: String] = [:]) {
+  func parser(
+    _ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
+    qualifiedName: String?, attributes a: [String: String] = [:]
+  ) {
     switch name {
     case "basematerials":
       currentBasesID = a["id"]
@@ -185,14 +193,18 @@ final class ThreeMFReader: NSObject, XMLParserDelegate {
       let isCutFace = hex.uppercased().hasPrefix(cutFaceColor)
       baseColors[id]!.append(isCutFace ? defaultColor : linearColor(hex: hex) ?? defaultColor)
     case "object":
+      if input.pathExtension.lowercased() == "3mf" { groupIndex.removeAll() }
       vertices = []
     case "vertex":
-      guard let x = a["x"].flatMap(Float.init), let y = a["y"].flatMap(Float.init), let z = a["z"].flatMap(Float.init)
+      guard let x = a["x"].flatMap(Double.init), let y = a["y"].flatMap(Double.init),
+        let z = a["z"].flatMap(Double.init)
       else { return fail(parser, "bad vertex \(a)") }
-      vertices.append(SIMD3(x, y, z))
+      let point = SIMD4(x, y, z, 1)
+      let world = placement.map { $0 * point } ?? point
+      vertices.append(SIMD3<Float>(SIMD3(world.x, world.y, world.z)))
     case "triangle":
       guard let v1 = a["v1"].flatMap(Int.init), let v2 = a["v2"].flatMap(Int.init), let v3 = a["v3"].flatMap(Int.init),
-            [v1, v2, v3].allSatisfy(vertices.indices.contains)
+        [v1, v2, v3].allSatisfy(vertices.indices.contains)
       else { return fail(parser, "bad triangle \(a)") }
       var color = defaultColor
       if let p1 = a["p1"].flatMap(Int.init) {
@@ -203,6 +215,7 @@ final class ThreeMFReader: NSObject, XMLParserDelegate {
       addTriangle(vertices[v1], vertices[v2], vertices[v3], color: color)
     case "item":
       if a["transform"] != nil { fail(parser, "build item transforms are not supported") }
+      if let id = a["objectid"], !buildIDs.insert(id).inserted { fail(parser, "duplicate build item") }
     case "components":
       fail(parser, "3MF components are not supported")
     default:
@@ -220,29 +233,68 @@ final class ThreeMFReader: NSObject, XMLParserDelegate {
   }
 }
 
-func load3MF(_ url: URL) {
-  run(["unzip", "-q", "-o", url.path, "3D/3dmodel.model", "-d", tmp.path])
-  guard let parser = XMLParser(contentsOf: tmp.appendingPathComponent("3D/3dmodel.model")) else {
-    die("could not read \(url.path)")
+func capture(_ args: [String]) -> Data {
+  let file = tmp.appendingPathComponent("result")
+  do {
+    try Data().write(to: file)
+    let handle = try FileHandle(forWritingTo: file)
+    defer { try? handle.close() }
+    run(args, stdout: handle)
+    return try Data(contentsOf: file)
+  } catch {
+    die("could not read \(args[0]) output: \(error)")
   }
+}
+
+func load3MF(_ url: URL, member: String = "3D/3dmodel.model", placement: simd_double4x4? = nil) {
+  let parser = XMLParser(data: capture(["unzip", "-p", url.path, member]))
   let reader = ThreeMFReader()
+  reader.placement = placement
   parser.delegate = reader
-  if !parser.parse() { die("3MF: \(reader.failure ?? parser.parserError.map { "\($0)" } ?? "parse failed")") }
+  if !parser.parse() || parser.parserError != nil {
+    die("3MF: \(reader.failure ?? parser.parserError.map { "\($0)" } ?? "parse failed")")
+  }
+}
+
+// The validator resolves Bambu's component and build transforms in double precision.
+func loadPlate(_ url: URL) {
+  struct Item: Decodable {
+    let member: String?
+    let transform: [SIMD4<Double>]?
+  }
+  let validator = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(
+    "validate-export.swift")
+  let report = capture(["swift", "-O", validator.path, "--json", url.path])
+  guard let items = try? JSONDecoder().decode([Item].self, from: report), !items.isEmpty else {
+    die("invalid 3MF validation report")
+  }
+  if items.allSatisfy({ $0.member == nil }) {
+    load3MF(url)
+    return
+  }
+  for item in items {
+    guard let member = item.member, let columns = item.transform, columns.count == 4 else {
+      die("expected a single external mesh per Bambu object")
+    }
+    load3MF(url, member: member, placement: simd_double4x4(columns))
+  }
 }
 
 switch input.pathExtension.lowercased() {
+case "3mf": loadPlate(input)
 case "scad":
   let model = tmp.appendingPathComponent("model.3mf")
   let overrides = defines.flatMap { ["-D", $0] }
   // lazy-union keeps top-level objects apart instead of fusing touching parts
-  run(["openscad", "--backend", "manifold", "--enable=lazy-union", "--colorscheme=\(colorScheme)", "--hardwarnings"]
-    + overrides + ["-o", model.path, input.path])
+  run(
+    ["openscad", "--backend", "manifold", "--enable=lazy-union", "--colorscheme=\(colorScheme)", "--hardwarnings"]
+      + overrides + ["-o", model.path, input.path])
   load3MF(model)
 case "stl", "obj", "ply":
   guard FileManager.default.fileExists(atPath: input.path) else { die("no such file: \(input.path)") }
   loadMesh(input)
 default:
-  die("unsupported input .\(input.pathExtension) (expected .scad, .stl, .obj or .ply)")
+  die("unsupported input .\(input.pathExtension) (expected .scad, .3mf, .stl, .obj or .ply)")
 }
 guard !groups.isEmpty else { die("no triangles in \(input.path)") }
 
@@ -360,7 +412,8 @@ let usda = """
 let layerName = "model.usda"
 try usda.write(to: tmp.appendingPathComponent(layerName), atomically: true, encoding: .utf8)
 let archive = tmp.appendingPathComponent("model.usdz")
-run(["usdzip", archive.path, layerName], in: tmp)
+run(["usdcat", layerName, "-o", "model.usdc"], in: tmp)
+run(["usdzip", archive.path, "model.usdc"], in: tmp)
 do {
   try Data(contentsOf: archive, options: .mappedIfSafe).write(to: output, options: .atomic)
 } catch {
@@ -369,5 +422,8 @@ do {
 
 let size = hi - lo
 let triangleCount = groups.reduce(0) { $0 + $1.triangles.count }
-let colors = groups.count == 1 ? "1 colour" : "\(groups.count) colours"
-print("\(output.path): \(fmt(size.x)) x \(fmt(size.z)) x \(fmt(size.y)) mm (W x D x H), \(triangleCount) triangles, \(colors)")
+let colorCount = Set(groups.map(\.color)).count
+let colors = colorCount == 1 ? "1 colour" : "\(colorCount) colours"
+print(
+  "\(output.path): \(fmt(size.x)) x \(fmt(size.z)) x \(fmt(size.y)) mm (W x D x H), \(triangleCount) triangles, \(colors)"
+)

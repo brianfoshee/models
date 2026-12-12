@@ -105,6 +105,11 @@ Notes:
 brew install --cask bambu-studio
 ```
 
+`swift -O tools/bambu.swift plate.3mf plate-p2s.3mf` converts a validated
+OpenSCAD plate or single STL to a Bambu project and checks a local slice.
+See the [P2S workflow](README.md#export-a-bambu-studio-project) for layout,
+layer height and support options. Run `tools/test-bambu.sh` to test the exporter.
+
 ### Apple USD tools
 
 `usdzip`, `usdchecker`, `usdcat`, `usdrecord` ship with macOS in `/usr/bin` —
@@ -270,9 +275,11 @@ swift tools/usdz.swift -D 'view="exploded"' planetary-gearbox/planetary-gearbox.
   planetary-gearbox/planetary-gearbox-exploded.usdz               # override .scad parameters
 ```
 
-- Inputs: `.scad` (rendered through OpenSCAD first), `.stl`, `.obj`, `.ply`,
+- Inputs: `.scad` (rendered through OpenSCAD first), `.3mf`, `.stl`, `.obj`, `.ply`,
   treated as mm/+Z up. Output: mm (`metersPerUnit = 0.001`), +Y up, centred,
   smooth shading below a 30° crease angle.
+- For a saved plate, use the OpenSCAD 3MF for design colours or the Bambu
+  project for the final arrangement. Both preserve separate objects.
 - Colours: a `.scad` file's `color()` calls carry through as one mesh and
   plastic material per colour. Uncoloured geometry and mesh inputs get the
   default blue. OpenSCAD paints faces cut by an uncoloured `difference()` with
