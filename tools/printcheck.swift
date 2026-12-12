@@ -77,12 +77,12 @@ func warn(_ message: String) {
 
 // MARK: - Rendering
 
-var stlURL = input
 var openscadMessages: [Substring] = []
-if inputType == "scad" {
+func render() throws -> Data {
   let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-  try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-  stlURL = tmp.appendingPathComponent("model.stl")
+  try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: false)
+  defer { try? FileManager.default.removeItem(at: tmp) }
+  let stlURL = tmp.appendingPathComponent("model.stl")
   let p = Process()
   p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
   p.arguments = ["openscad", "--backend", "manifold", "--export-format", "binstl", "-o", stlURL.path]
@@ -90,22 +90,26 @@ if inputType == "scad" {
   let stderr = Pipe()
   p.standardError = stderr
   p.standardOutput = FileHandle.nullDevice
-  do { try p.run() } catch { die("could not run openscad: \(error)") }
+  try p.run()
   let log = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
   p.waitUntilExit()
   openscadMessages = log.split(separator: "\n").filter { $0.contains("WARNING:") || $0.contains("ERROR:") }
   if p.terminationStatus != 0 {
-    die(([Substring("openscad failed with status \(p.terminationStatus)")] + openscadMessages).joined(separator: "\n"))
+    let message = ([Substring("openscad failed with status \(p.terminationStatus)")] + openscadMessages).joined(
+      separator: "\n")
+    throw NSError(domain: "OpenSCAD", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: message])
   }
+  return try Data(contentsOf: stlURL)
 }
 
 // MARK: - Mesh, welding identical positions
 
-func readSTL(_ url: URL) -> [[SIMD3<Double>]] {
-  guard let data = try? Data(contentsOf: url) else { die("could not read \(url.path)") }
+func readSTL() -> [[SIMD3<Double>]] {
+  let data: Data
+  do { data = try inputType == "scad" ? render() : Data(contentsOf: input) } catch { die(error.localizedDescription) }
   var triangles: [[SIMD3<Double>]] = []
   let count = data.count >= 84 ? data.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: 80, as: UInt32.self)) } : -1
-  if data.count == 84 + 50 * count {
+  if count >= 0 && data.count == 84 + 50 * count {
     data.withUnsafeBytes { bytes in
       for t in 0..<count {
         triangles.append((0..<3).map { v in
@@ -115,33 +119,45 @@ func readSTL(_ url: URL) -> [[SIMD3<Double>]] {
       }
     }
   } else {
+    guard let text = String(data: data, encoding: .utf8) else { die("invalid STL encoding or binary size") }
     var current: [SIMD3<Double>] = []
-    for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
-      let fields = line.split(separator: " ")
-      guard fields.first == "vertex", fields.count == 4 else { continue }
-      current.append(SIMD3(fields[1...].map { Double($0) ?? 0 }))
-      if current.count == 3 {
+    for line in text.split(whereSeparator: \.isNewline) {
+      let fields = line.split(whereSeparator: \.isWhitespace)
+      switch fields.first {
+      case "solid", "endsolid", "facet", "outer", "endloop", nil: continue
+      case "vertex":
+        guard fields.count == 4, let x = Double(fields[1]), let y = Double(fields[2]), let z = Double(fields[3])
+        else { die("invalid STL vertex: \(line)") }
+        current.append(SIMD3(x, y, z))
+      case "endfacet":
+        guard current.count == 3 else { die("invalid STL facet") }
         triangles.append(current)
         current = []
+      default: die("invalid STL syntax")
       }
     }
+    guard current.isEmpty else { die("invalid STL: unfinished facet") }
   }
-  if triangles.isEmpty { die("no triangles in \(url.path)") }
+  if triangles.isEmpty { die("no triangles in \(input.path)") }
   return triangles
 }
 
 var points: [SIMD3<Double>] = []
 var pointIndex: [SIMD3<Double>: Int] = [:]
 var tris: [SIMD3<Int>] = []
-for t in readSTL(stlURL) {
-  let i = SIMD3(t.map { p -> Int in
-    if let i = pointIndex[p] { return i }
-    points.append(p)
-    pointIndex[p] = points.count - 1
-    return points.count - 1
-  })
-  if i.x != i.y && i.y != i.z && i.x != i.z { tris.append(i) }
+for t in readSTL() {
+  guard t.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else { die("invalid STL vertex") }
+  guard cross(t[1] - t[0], t[2] - t[0]) != .zero else { continue }
+  let i = SIMD3(
+    t.map { p -> Int in
+      if let i = pointIndex[p] { return i }
+      points.append(p)
+      pointIndex[p] = points.count - 1
+      return points.count - 1
+    })
+  tris.append(i)
 }
+guard !tris.isEmpty else { die("no usable triangles in STL") }
 
 func cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
   SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
@@ -244,9 +260,16 @@ for v in points.indices where points[v].z > bedZ + zTolerance && !visited.contai
       }
     }
   }
+  guard lowest else { continue }
   let around = Set(plateau.flatMap { vertexTriangles[$0] })
-  let facing = around.map { normals[$0].z }.reduce(0, +)
-  if lowest && facing < 0 { floating.append((points[v].z, plateau)) }
+  // A flat base determines the orientation directly. Sloping sides can cancel its normal.
+  let level = Set(plateau)
+  let faces = around.filter { i in
+    let t = tris[i]
+    return level.contains(t.x) && level.contains(t.y) && level.contains(t.z)
+  }
+  let facing = (faces.isEmpty ? around : faces).reduce(0.0) { $0 + normals[$1].z }
+  if facing < 0 { floating.append((points[v].z, plateau)) }
 }
 for f in floating.sorted(by: { $0.z < $1.z }) {
   error("floating at z=\(fmt(f.z, 2)) \(place(f.plateau)): needs support")

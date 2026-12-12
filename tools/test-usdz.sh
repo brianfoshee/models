@@ -40,6 +40,31 @@ expected="-5 5 0 30 -10 10"
 swift "$here/usdz.swift" "$tmp/box.stl" "$tmp/out.usdz" >/dev/null
 check_usdz "$tmp/out.usdz" "$expected"
 
+reject_export() {
+  message=$1
+  shift
+  if swift "$here/usdz.swift" "$@" >"$tmp/out.log" 2>"$tmp/err.log"; then
+    fail "unexpected success: $*"
+  fi
+  grep -q "$message" "$tmp/err.log" || fail "unexpected error: $(cat "$tmp/err.log")"
+}
+
+mkdir "$tmp/folder.usdz"
+touch "$tmp/folder.usdz/keep"
+reject_export "output" "$tmp/box.stl" "$tmp/folder.usdz"
+test -f "$tmp/folder.usdz/keep" || fail "output directory removed"
+reject_export "output" "$tmp/box.stl" "$tmp/box.stl"
+swift "$here/usdz.swift" "$tmp/box.stl" "$tmp/out.usdz" >/dev/null
+check_usdz "$tmp/out.usdz" "$expected"
+
+# A failed render must leave the last good preview intact.
+cp "$tmp/out.usdz" "$tmp/before.usdz"
+printf 'cube(10); missing_part();\n' >"$tmp/missing.scad"
+reject_export "missing_part" "$tmp/missing.scad" "$tmp/out.usdz"
+cmp -s "$tmp/before.usdz" "$tmp/out.usdz" || fail "failed export replaced preview"
+printf 'cube(10); import("missing.stl");\n' >"$tmp/missing.scad"
+reject_export "missing.stl" "$tmp/missing.scad" "$tmp/out.usdz"
+
 # SCAD input, default output path next to the input
 rm "$tmp/box.stl"
 swift "$here/usdz.swift" "$tmp/box.scad" >/dev/null
@@ -66,6 +91,44 @@ expected = sorted([(0.7454, 0.1946, 0.0423), (0.0612, 0.2232, 0.4564), (0.16, 0.
 assert len(colors) == 3 and all(abs(a - b) < 1e-3 for c, e in zip(colors, expected) for a, b in zip(c, e)), \
     f"colors {colors} != {expected}"
 ' || fail "colors"
+
+# Two materials with the same RGB can have different opacity.
+printf 'color("#1a1a1a", 0.35) cube(10); color("#1a1a1a") translate([20,0,0]) cube(5);\n' >"$tmp/alpha.scad"
+swift "$here/usdz.swift" "$tmp/alpha.scad" >/dev/null
+check_usdz "$tmp/alpha.usdz" "-12.5 12.5 0 10 -5 5"
+usdcat "$tmp/alpha.usdz" | python3 -c '
+import re, sys
+usda = sys.stdin.read()
+opacity = sorted(map(float, re.findall(r"float inputs:opacity = ([\d.]+)", usda)))
+assert usda.count("def Mesh ") == 2 and len(opacity) == 2, opacity
+assert abs(opacity[0] - 0.35) < 1/255 and opacity[1] == 1, opacity
+' || fail "opacity"
+
+# The LED control box contains coincident vertices. The thin box exercises float serialization.
+check_faces() {
+  usdcat "$1" | python3 -c '
+import math, re, sys
+meshes = re.findall(r"def Mesh [^{]+{([^}]+)}", sys.stdin.read())
+assert meshes
+for mesh in meshes:
+    def array(name):
+        return re.search(name + r" = \[([^]]+)\]", mesh)[1]
+    def vectors(name):
+        return [tuple(map(float, p.split(","))) for p in re.findall(r"\(([^)]+)\)", array(name))]
+    points = vectors("points")
+    indices = list(map(int, array("faceVertexIndices").split(",")))
+    normals = vectors("normals")
+    assert len(indices) == len(normals) and len(indices) % 3 == 0
+    for i in range(0, len(indices), 3):
+        assert len({points[j] for j in indices[i:i+3]}) == 3, f"collapsed face {i//3}"
+    assert all(abs(math.hypot(*n) - 1) < 1e-5 for n in normals), "bad normals"
+' || fail "faces in $1"
+}
+swift "$here/usdz.swift" -D 'view="print"' "$here/../led-control-box/led-control-box.scad" "$tmp/control-box.usdz" >/dev/null
+check_faces "$tmp/control-box.usdz"
+printf 'cube(10); translate([1234,0,0]) cube([0.0002,10,1]);\n' >"$tmp/thin.scad"
+swift "$here/usdz.swift" "$tmp/thin.scad" >/dev/null
+check_faces "$tmp/thin.usdz"
 
 # -D overrides reach OpenSCAD, including quoted strings
 printf 'shape = "box";\nw = shape == "wide" ? 40 : 10;\ntranslate([5, 5, 5]) cube([w, 20, 30]);\n' >"$tmp/param.scad"

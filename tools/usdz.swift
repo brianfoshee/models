@@ -15,9 +15,11 @@ import ModelIO
 
 // Faces meeting at less than this angle are smooth-shaded; sharper edges stay hard.
 let creaseAngleDegrees: Float = 30
-let defaultColor = SIMD3<Float>(0.16, 0.34, 0.46)
+let defaultColor = SIMD4<Float>(0.16, 0.34, 0.46, 1)
 
+var workDirectory: URL?
 func die(_ message: String) -> Never {
+  if let workDirectory { try? FileManager.default.removeItem(at: workDirectory) }
   FileHandle.standardError.write(Data("usdz: \(message)\n".utf8))
   exit(1)
 }
@@ -27,9 +29,20 @@ func run(_ args: [String], in dir: URL? = nil) {
   p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
   p.arguments = args
   if let dir { p.currentDirectoryURL = dir }
+  let log = Pipe()
+  p.standardError = log
   do { try p.run() } catch { die("could not run \(args[0]): \(error)") }
+  let messages = String(decoding: log.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
   p.waitUntilExit()
-  if p.terminationStatus != 0 { die("\(args[0]) failed with status \(p.terminationStatus)") }
+  if p.terminationStatus != 0 {
+    die("\(args[0]) failed with status \(p.terminationStatus)\n\(messages)")
+  }
+  if args[0] == "openscad" {
+    let problems = messages.split(separator: "\n").filter { $0.hasPrefix("WARNING:") || $0.hasPrefix("ERROR:") }
+    if !problems.isEmpty { die(problems.joined(separator: "\n")) }
+  } else if !messages.isEmpty {
+    FileHandle.standardError.write(Data(messages.utf8))
+  }
 }
 
 // MARK: - Arguments
@@ -56,14 +69,24 @@ if !defines.isEmpty && input.pathExtension.lowercased() != "scad" {
   die("-D only applies to .scad input")
 }
 
+guard output.pathExtension.lowercased() == "usdz", !output.hasDirectoryPath else {
+  die("output must be a .usdz file")
+}
+if let attributes = try? FileManager.default.attributesOfItem(atPath: output.path),
+  attributes[.type] as? FileAttributeType != .typeRegular
+{
+  die("output must be a regular file")
+}
+
 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: false)
+workDirectory = tmp
 defer { try? FileManager.default.removeItem(at: tmp) }
 
 // MARK: - Triangles grouped by colour, welding identical positions
 
 struct Group {
-  let color: SIMD3<Float>
+  let color: SIMD4<Float>
   var points: [SIMD3<Float>] = []
   var pointIndex: [SIMD3<Float>: Int] = [:]
   var triangles: [SIMD3<Int>] = []
@@ -77,10 +100,12 @@ struct Group {
 }
 
 var groups: [Group] = [] // in order of first appearance
-var groupIndex: [SIMD3<Float>: Int] = [:]
+var groupIndex: [SIMD4<Float>: Int] = [:]
 
 // Adds a Z-up triangle to its colour's group, converting it to Y-up
-func addTriangle(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, color: SIMD3<Float>) {
+func addTriangle(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, color: SIMD4<Float>) {
+  guard [a, b, c].allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else { die("non-finite vertex") }
+  guard a != b, a != c, b != c else { return }
   // Z-up -> Y-up: rotate -90 degrees about X
   func yUp(_ p: SIMD3<Float>) -> SIMD3<Float> { SIMD3(p.x, p.z, -p.y) }
   let g = groupIndex[color] ?? {
@@ -121,15 +146,18 @@ func loadMesh(_ url: URL) {
 
 // MARK: - Load an OpenSCAD 3MF, keeping colours
 
-// "#RRGGBB" or "#RRGGBBAA" (sRGB) -> linear RGB, which UsdPreviewSurface expects
-func linearColor(hex: String) -> SIMD3<Float>? {
+// "#RRGGBB" or "#RRGGBBAA" (sRGB) -> linear RGB and opacity, which UsdPreviewSurface expects
+func linearColor(hex: String) -> SIMD4<Float>? {
   let digits = hex.dropFirst()
-  guard hex.hasPrefix("#"), digits.count >= 6, let v = UInt32(digits.prefix(6), radix: 16) else { return nil }
+  guard hex.hasPrefix("#"), digits.count == 6 || digits.count == 8,
+    let v = UInt32(digits.prefix(6), radix: 16),
+    let alpha = UInt8(digits.count == 8 ? digits.suffix(2) : "FF", radix: 16)
+  else { return nil }
   func linear(_ byte: UInt32) -> Float {
     let c = Float(byte) / 255
     return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
   }
-  return SIMD3(linear(v >> 16 & 0xFF), linear(v >> 8 & 0xFF), linear(v & 0xFF))
+  return SIMD4(linear(v >> 16 & 0xFF), linear(v >> 8 & 0xFF), linear(v & 0xFF), Float(alpha) / 255)
 }
 
 // OpenSCAD paints faces cut by an uncoloured difference() with its colour scheme's
@@ -140,7 +168,7 @@ let cutFaceColor = "#9DCB51"
 // Reads the objects, vertices, triangles and base materials OpenSCAD writes. OpenSCAD
 // sets a triangle's colour with pid/p1; triangles without p1 are uncoloured.
 final class ThreeMFReader: NSObject, XMLParserDelegate {
-  var baseColors: [String: [SIMD3<Float>]] = [:] // basematerials id -> colour per index
+  var baseColors: [String: [SIMD4<Float>]] = [:] // basematerials id -> colour per index
   var currentBasesID: String?
   var vertices: [SIMD3<Float>] = []
   var failure: String?
@@ -207,7 +235,7 @@ case "scad":
   let model = tmp.appendingPathComponent("model.3mf")
   let overrides = defines.flatMap { ["-D", $0] }
   // lazy-union keeps top-level objects apart instead of fusing touching parts
-  run(["openscad", "--backend", "manifold", "--enable=lazy-union", "--colorscheme=\(colorScheme)", "-q"]
+  run(["openscad", "--backend", "manifold", "--enable=lazy-union", "--colorscheme=\(colorScheme)", "--hardwarnings"]
     + overrides + ["-o", model.path, input.path])
   load3MF(model)
 case "stl", "obj", "ply":
@@ -224,15 +252,25 @@ let allPoints = groups.flatMap(\.points)
 let lo = allPoints.reduce(SIMD3<Float>(repeating: .infinity)) { pointwiseMin($0, $1) }
 let hi = allPoints.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
 let offset = SIMD3(-(lo.x + hi.x) / 2, -lo.y, -(lo.z + hi.z) / 2)
-for g in groups.indices { groups[g].points = groups[g].points.map { $0 + offset } }
+// Centring in Float can collapse a short edge. Check the final coordinates before computing normals.
+func faceNormal(_ points: [SIMD3<Float>], _ t: SIMD3<Int>) -> SIMD3<Double> {
+  let a = SIMD3<Double>(points[t.x])
+  return simd_cross(SIMD3<Double>(points[t.y]) - a, SIMD3<Double>(points[t.z]) - a)
+}
+
+for g in groups.indices {
+  let points = groups[g].points.map { $0 + offset }
+  groups[g].points = points
+  groups[g].triangles.removeAll { faceNormal(points, $0) == .zero }
+}
+groups.removeAll { $0.triangles.isEmpty }
+guard !groups.isEmpty else { die("no usable triangles in \(input.path)") }
 
 // MARK: - Crease-angle normals, one per face corner
 
 func creaseNormals(_ g: Group) -> [SIMD3<Float>] {
   let faceNormals = g.triangles.map { t -> SIMD3<Float> in
-    let n = simd_cross(g.points[t.y] - g.points[t.x], g.points[t.z] - g.points[t.x])
-    let len = simd_length(n)
-    return len > 0 ? n / len : .zero
+    SIMD3<Float>(simd_normalize(faceNormal(g.points, t)))
   }
   var facesAtPoint = [[Int]](repeating: [], count: g.points.count)
   for (f, t) in g.triangles.enumerated() {
@@ -255,7 +293,7 @@ func creaseNormals(_ g: Group) -> [SIMD3<Float>] {
 
 // MARK: - Write USDA and package
 
-func fmt(_ v: Float) -> String { String(format: "%g", v) }
+func fmt(_ v: Float) -> String { String(v) }
 func tuples(_ vs: [SIMD3<Float>]) -> String {
   vs.map { "(\(fmt($0.x)), \(fmt($0.y)), \(fmt($0.z)))" }.joined(separator: ", ")
 }
@@ -290,6 +328,7 @@ func materialPrim(_ g: Group, _ i: Int) -> String {
               {
                   uniform token info:id = "UsdPreviewSurface"
                   color3f inputs:diffuseColor = (\(fmt(g.color.x)), \(fmt(g.color.y)), \(fmt(g.color.z)))
+                  float inputs:opacity = \(fmt(g.color.w))
                   float inputs:roughness = 0.55
                   float inputs:metallic = 0
                   token outputs:surface
@@ -318,10 +357,15 @@ let usda = """
 
   """
 
-let layerName = output.deletingPathExtension().lastPathComponent + ".usda"
+let layerName = "model.usda"
 try usda.write(to: tmp.appendingPathComponent(layerName), atomically: true, encoding: .utf8)
-try? FileManager.default.removeItem(at: output)
-run(["usdzip", output.path, layerName], in: tmp)
+let archive = tmp.appendingPathComponent("model.usdz")
+run(["usdzip", archive.path, layerName], in: tmp)
+do {
+  try Data(contentsOf: archive, options: .mappedIfSafe).write(to: output, options: .atomic)
+} catch {
+  die("could not write output: \(error.localizedDescription)")
+}
 
 let size = hi - lo
 let triangleCount = groups.reduce(0) { $0 + $1.triangles.count }

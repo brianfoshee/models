@@ -47,6 +47,13 @@ expect_status 0 "block"
 expect_line '^20\.00 x 20\.00 x 10\.00 mm, 400 mm² on the bed$' "block summary"
 expect_line '^OK$' "block"
 
+# Render intermediates should disappear even when a warning causes exit(1).
+touch "$tmp/before-render"
+check 'cube(10); echo(nope);'
+expect_status 1 "render cleanup"
+leaks=$(find "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 2 -name model.stl -newer "$tmp/before-render")
+[ -z "$leaks" ] || fail "leaked temporary STL: $leaks"
+
 # A 40 mm bridge is reported with its span; a 10 mm one is fine
 check 'difference() { cube([50, 10, 10]); translate([5, -1, -1]) cube([40, 12, 6]); }'
 expect_status 0 "long bridge"
@@ -116,6 +123,11 @@ check 'cube(10); translate([30, 0, 15]) rotate([45, atan(1 / sqrt(2)), 0]) cube(
 expect_status 1 "floating corner"
 expect_line '^ERROR floating at z=10\.67 near \(30\.0, 0\.0\): needs support$' "floating corner"
 
+# The cone's side normals cancel its base normal when summed across the whole shell.
+check 'cube(10); translate([30, 0, 5]) cylinder(h=10, r1=5, r2=0, $fn=4);'
+expect_status 1 "floating cone"
+expect_line '^ERROR floating at z=5\.00 near \(30\.0, 0\.0\)' "floating cone"
+
 # The bottom of a pit is low but has material under it: a flat floor, or a cone's tip
 check 'difference() { cube(20); translate([5, 5, 3]) cube([10, 10, 20]); }'
 expect_line '^OK$' "pit floor"
@@ -150,6 +162,25 @@ for format in binstl asciistl; do
   expect_status 0 "$format"
   expect_value 'bridge at z=5.00 near (25.0, 5.0): ' 40 "$format bridge span"
 done
+
+# Invalid coordinates must never be replaced with zero or silently skipped.
+bad_stl() {
+  status=0
+  swift -O "$here/printcheck.swift" "$tmp/bad.stl" >"$tmp/out.log" 2>&1 || status=$?
+  expect_status 1 "$1"
+  expect_line "^printcheck: $2" "$1"
+}
+sed 's/vertex [^ ]*/vertex invalid/' "$tmp/bridge.stl" >"$tmp/bad.stl"
+bad_stl "bad coordinate" "invalid STL vertex"
+sed 's/vertex .*/vertex 0 0 0/' "$tmp/bridge.stl" >"$tmp/bad.stl"
+bad_stl "collapsed mesh" "no usable triangles"
+python3 - "$tmp/bad.stl" <<'PY'
+import struct, sys
+open(sys.argv[1], "wb").write(struct.pack("<80sI12fH", b"", 1, 0,0,1, 0,0,0, 1,0,0, 0,float("nan"),0, 0))
+PY
+bad_stl "non-finite binary coordinate" "invalid STL vertex"
+printf '%034d' 0 >"$tmp/bad.stl"
+bad_stl "short input" "invalid STL"
 
 # -D only applies to .scad input
 status=0
