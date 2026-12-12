@@ -210,11 +210,13 @@ module box() {
 
 // Plate in the grooves, widening past them over the +X end wall to become the box's top corners
 module lid() {
+  flare_x = inner_l / 2 + clearance;
   difference() {
     intersection() {
       union() {
-        lid_volume(0, x_end);
-        translate([inner_l / 2 + clearance, -outer.y / 2, z_lid]) cube([wall - clearance, outer.y, lid_thickness]);
+        // End the bevel inside the flare so it doesn't meet the rounded corner at the top edge.
+        lid_volume(0, flare_x + eps);
+        translate([flare_x, -outer.y / 2, z_lid]) cube([wall - clearance, outer.y, lid_thickness]);
       }
       linear_extrude(z_top) rounded_rect(outer, corner_r);
     }
