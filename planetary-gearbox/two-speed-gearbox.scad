@@ -315,7 +315,8 @@ module ring() {
   groove_z1 = pin_z + groove_w / 2;
   difference() {
     translate([0, 0, gear_z0]) chamfered_extrude(ring_height, chamfer) difference() {
-      circle(r=ring_r);
+      // Stagger the outer facets so the groove and notch cutters miss their vertical edges.
+      rotate($fa / 2) circle(r=ring_r);
       rotate(ring_phase) gear2d(ring_teeth, m, pressure_angle, 1.25 * m, m, backlash / 2);
     }
     // groove the pins ride in; its top is chamfered to print without support
