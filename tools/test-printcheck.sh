@@ -163,6 +163,25 @@ for format in binstl asciistl; do
   expect_value 'bridge at z=5.00 near (25.0, 5.0): ' 40 "$format bridge span"
 done
 
+# Invalid coordinates must never be replaced with zero or silently skipped.
+bad_stl() {
+  status=0
+  swift -O "$here/printcheck.swift" "$tmp/bad.stl" >"$tmp/out.log" 2>&1 || status=$?
+  expect_status 1 "$1"
+  expect_line "^printcheck: $2" "$1"
+}
+sed 's/vertex [^ ]*/vertex invalid/' "$tmp/bridge.stl" >"$tmp/bad.stl"
+bad_stl "bad coordinate" "invalid STL vertex"
+sed 's/vertex .*/vertex 0 0 0/' "$tmp/bridge.stl" >"$tmp/bad.stl"
+bad_stl "collapsed mesh" "no usable triangles"
+python3 - "$tmp/bad.stl" <<'PY'
+import struct, sys
+open(sys.argv[1], "wb").write(struct.pack("<80sI12fH", b"", 1, 0,0,1, 0,0,0, 1,0,0, 0,float("nan"),0, 0))
+PY
+bad_stl "non-finite binary coordinate" "invalid STL vertex"
+printf '%034d' 0 >"$tmp/bad.stl"
+bad_stl "short input" "invalid STL"
+
 # -D only applies to .scad input
 status=0
 swift -O "$here/printcheck.swift" -D 'w=1' "$tmp/bridge.stl" >"$tmp/out.log" 2>&1 || status=$?

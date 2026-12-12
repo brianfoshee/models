@@ -106,7 +106,7 @@ func readSTL(_ url: URL) -> [[SIMD3<Double>]] {
   guard let data = try? Data(contentsOf: url) else { die("could not read \(url.path)") }
   var triangles: [[SIMD3<Double>]] = []
   let count = data.count >= 84 ? data.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: 80, as: UInt32.self)) } : -1
-  if data.count == 84 + 50 * count {
+  if count >= 0 && data.count == 84 + 50 * count {
     data.withUnsafeBytes { bytes in
       for t in 0..<count {
         triangles.append((0..<3).map { v in
@@ -116,16 +116,24 @@ func readSTL(_ url: URL) -> [[SIMD3<Double>]] {
       }
     }
   } else {
+    guard let text = String(data: data, encoding: .utf8) else { die("invalid STL encoding or binary size") }
     var current: [SIMD3<Double>] = []
-    for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
-      let fields = line.split(separator: " ")
-      guard fields.first == "vertex", fields.count == 4 else { continue }
-      current.append(SIMD3(fields[1...].map { Double($0) ?? 0 }))
-      if current.count == 3 {
+    for line in text.split(whereSeparator: \.isNewline) {
+      let fields = line.split(whereSeparator: \.isWhitespace)
+      switch fields.first {
+      case "solid", "endsolid", "facet", "outer", "endloop", nil: continue
+      case "vertex":
+        guard fields.count == 4, let x = Double(fields[1]), let y = Double(fields[2]), let z = Double(fields[3])
+        else { die("invalid STL vertex: \(line)") }
+        current.append(SIMD3(x, y, z))
+      case "endfacet":
+        guard current.count == 3 else { die("invalid STL facet") }
         triangles.append(current)
         current = []
+      default: die("invalid STL syntax")
       }
     }
+    guard current.isEmpty else { die("invalid STL: unfinished facet") }
   }
   if triangles.isEmpty { die("no triangles in \(url.path)") }
   return triangles
@@ -135,14 +143,18 @@ var points: [SIMD3<Double>] = []
 var pointIndex: [SIMD3<Double>: Int] = [:]
 var tris: [SIMD3<Int>] = []
 for t in readSTL(stlURL) {
-  let i = SIMD3(t.map { p -> Int in
-    if let i = pointIndex[p] { return i }
-    points.append(p)
-    pointIndex[p] = points.count - 1
-    return points.count - 1
-  })
-  if i.x != i.y && i.y != i.z && i.x != i.z { tris.append(i) }
+  guard t.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else { die("invalid STL vertex") }
+  guard cross(t[1] - t[0], t[2] - t[0]) != .zero else { continue }
+  let i = SIMD3(
+    t.map { p -> Int in
+      if let i = pointIndex[p] { return i }
+      points.append(p)
+      pointIndex[p] = points.count - 1
+      return points.count - 1
+    })
+  tris.append(i)
 }
+guard !tris.isEmpty else { die("no usable triangles in STL") }
 
 func cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
   SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
