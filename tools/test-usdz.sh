@@ -104,7 +104,7 @@ assert usda.count("def Mesh ") == 2 and len(opacity) == 2, opacity
 assert abs(opacity[0] - 0.35) < 1/255 and opacity[1] == 1, opacity
 ' || fail "opacity"
 
-# The LED control box contains coincident vertices. The thin box exercises float serialization.
+# Check the lid and exercise edges that collapse during centring or lose precision in serialization.
 check_faces() {
   usdcat "$1" | python3 -c '
 import math, re, sys
@@ -126,6 +126,9 @@ for mesh in meshes:
 }
 swift "$here/usdz.swift" -D 'view="print"' "$here/../led-control-box/led-control-box.scad" "$tmp/control-box.usdz" >/dev/null
 check_faces "$tmp/control-box.usdz"
+printf 'cube([0.00001,1,1]); translate([1000,0,0]) cube(10);\n' >"$tmp/center.scad"
+swift "$here/usdz.swift" "$tmp/center.scad" >/dev/null
+check_faces "$tmp/center.usdz"
 printf 'cube(10); translate([1234,0,0]) cube([0.0002,10,1]);\n' >"$tmp/thin.scad"
 swift "$here/usdz.swift" "$tmp/thin.scad" >/dev/null
 check_faces "$tmp/thin.usdz"

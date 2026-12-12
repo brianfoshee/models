@@ -162,8 +162,8 @@ module housing() {
     if (bottom_window) translate([0, 0, -eps])
       linear_extrude(floor_height + 2 * eps) spoked_window2d(hub_r, bottom_window_r, tab_angles);
   }
-  // sun gear pivot
-  cylinder(d=sun_pin_d, h=sun_pin_z1);
+  // Embed the sun gear pivot in the hub without a coincident face on the bed.
+  translate([0, 0, gear_z0 - eps]) cylinder(d=sun_pin_d, h=sun_pin_z1 - gear_z0 + eps);
 }
 
 // Channel the lid's tab slides down, and the pocket its barb snaps into
