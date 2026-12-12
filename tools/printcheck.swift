@@ -77,13 +77,12 @@ func warn(_ message: String) {
 
 // MARK: - Rendering
 
-var stlURL = input
 var openscadMessages: [Substring] = []
-let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-if inputType == "scad" {
+func render() throws -> Data {
+  let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: false)
-  atexit { try? FileManager.default.removeItem(at: tmp) }
-  stlURL = tmp.appendingPathComponent("model.stl")
+  defer { try? FileManager.default.removeItem(at: tmp) }
+  let stlURL = tmp.appendingPathComponent("model.stl")
   let p = Process()
   p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
   p.arguments = ["openscad", "--backend", "manifold", "--export-format", "binstl", "-o", stlURL.path]
@@ -91,19 +90,23 @@ if inputType == "scad" {
   let stderr = Pipe()
   p.standardError = stderr
   p.standardOutput = FileHandle.nullDevice
-  do { try p.run() } catch { die("could not run openscad: \(error)") }
+  try p.run()
   let log = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
   p.waitUntilExit()
   openscadMessages = log.split(separator: "\n").filter { $0.contains("WARNING:") || $0.contains("ERROR:") }
   if p.terminationStatus != 0 {
-    die(([Substring("openscad failed with status \(p.terminationStatus)")] + openscadMessages).joined(separator: "\n"))
+    let message = ([Substring("openscad failed with status \(p.terminationStatus)")] + openscadMessages).joined(
+      separator: "\n")
+    throw NSError(domain: "OpenSCAD", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: message])
   }
+  return try Data(contentsOf: stlURL)
 }
 
 // MARK: - Mesh, welding identical positions
 
-func readSTL(_ url: URL) -> [[SIMD3<Double>]] {
-  guard let data = try? Data(contentsOf: url) else { die("could not read \(url.path)") }
+func readSTL() -> [[SIMD3<Double>]] {
+  let data: Data
+  do { data = try inputType == "scad" ? render() : Data(contentsOf: input) } catch { die(error.localizedDescription) }
   var triangles: [[SIMD3<Double>]] = []
   let count = data.count >= 84 ? data.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: 80, as: UInt32.self)) } : -1
   if count >= 0 && data.count == 84 + 50 * count {
@@ -135,14 +138,14 @@ func readSTL(_ url: URL) -> [[SIMD3<Double>]] {
     }
     guard current.isEmpty else { die("invalid STL: unfinished facet") }
   }
-  if triangles.isEmpty { die("no triangles in \(url.path)") }
+  if triangles.isEmpty { die("no triangles in \(input.path)") }
   return triangles
 }
 
 var points: [SIMD3<Double>] = []
 var pointIndex: [SIMD3<Double>: Int] = [:]
 var tris: [SIMD3<Int>] = []
-for t in readSTL(stlURL) {
+for t in readSTL() {
   guard t.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else { die("invalid STL vertex") }
   guard cross(t[1] - t[0], t[2] - t[0]) != .zero else { continue }
   let i = SIMD3(
