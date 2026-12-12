@@ -10,13 +10,17 @@ the defaults are down and toward the back.
 
 ## Files
 
+The 3MF plates are sized for a 33.0 mm rod. Each collar set includes a collar,
+a mic bolt, an M8 thumbscrew and a nut.
+
+| Print    | U brackets                                 | Mic collar sets                       |
+| -------- | ------------------------------------------ | ------------------------------------- |
+| Test fit | [One bracket](piano-mic-bar-parts.3mf)     | [One set](piano-mic-bar-collar.3mf)   |
+| Full bar | [Two brackets](piano-mic-bar-brackets.3mf) | [Two sets](piano-mic-bar-collars.3mf) |
+
 - `piano-mic-bar.scad` — source. `view` switches between `assembly`,
   `exploded`, `section` (cut through a bracket, looking from the front) and
-  `print`; `part` picks `bracket` or `collar` in print view.
-- `piano-mic-bar.3mf` — one bracket, for a test fit. Set `copies = 2` for
-  both on one plate.
-- `piano-mic-bar-collar.3mf` — one collar with its mic bolt, thumbscrew and
-  nut. `copies = 2` for two sets.
+  `print`. In print view, set `part` to `bracket` or `collar` and `copies` to 1 or 2.
 - `piano-mic-bar.usdz` — the bar in the piano's side panels, lid hidden, for
   AR Quick Look. `piano-mic-bar-exploded.usdz` — the same, pulled apart.
 - `piano-mic-bar-parts.usdz` — the bracket print plate;
@@ -42,10 +46,9 @@ The rod is an Everbilt oak closet rod, sold as 1.3 in. **Measure it** and set
   along its top. Use tree supports, on build plate only, so none end up in the
   U's opening.
 
-- The collar prints with the rod's axis vertical. The bolt head's and nut's
-  pockets inside it have short bridged roofs; the bolt and thumbscrew holes
-  through its lugs are round and sag a little at the top, inside their
-  clearance. No supports.
+- Print the collar with the rod's axis vertical. Check the roofs of the bolt
+  and nut pockets and the horizontal holes in the slicer preview. Test one
+  set for sag and thread fit before printing both.
 - The mic bolt (5/8"-27, 12.7 mm of thread like a commercial stud) and the
   thumbscrew (M8) print head down so their threads come out round. Fine
   layers (0.12 mm) help the 5/8"-27's 0.94 mm pitch. If the H85 binds or is
