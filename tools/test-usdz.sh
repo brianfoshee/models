@@ -104,7 +104,7 @@ assert usda.count("def Mesh ") == 2 and len(opacity) == 2, opacity
 assert abs(opacity[0] - 0.35) < 1/255 and opacity[1] == 1, opacity
 ' || fail "opacity"
 
-# The bracket contains coincident vertices. The thin box exercises float serialization.
+# The LED control box contains coincident vertices. The thin box exercises float serialization.
 check_faces() {
   usdcat "$1" | python3 -c '
 import math, re, sys
@@ -124,8 +124,8 @@ for mesh in meshes:
     assert all(abs(math.hypot(*n) - 1) < 1e-5 for n in normals), "bad normals"
 ' || fail "faces in $1"
 }
-swift "$here/usdz.swift" -D 'view="print"' "$here/../piano-mic-bar/piano-mic-bar.scad" "$tmp/bracket.usdz" >/dev/null
-check_faces "$tmp/bracket.usdz"
+swift "$here/usdz.swift" -D 'view="print"' "$here/../led-control-box/led-control-box.scad" "$tmp/control-box.usdz" >/dev/null
+check_faces "$tmp/control-box.usdz"
 printf 'cube(10); translate([1234,0,0]) cube([0.0002,10,1]);\n' >"$tmp/thin.scad"
 swift "$here/usdz.swift" "$tmp/thin.scad" >/dev/null
 check_faces "$tmp/thin.usdz"
