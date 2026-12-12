@@ -57,6 +57,14 @@ reject_export "output" "$tmp/box.stl" "$tmp/box.stl"
 swift "$here/usdz.swift" "$tmp/box.stl" "$tmp/out.usdz" >/dev/null
 check_usdz "$tmp/out.usdz" "$expected"
 
+# A failed render must leave the last good preview intact.
+cp "$tmp/out.usdz" "$tmp/before.usdz"
+printf 'cube(10); missing_part();\n' >"$tmp/missing.scad"
+reject_export "missing_part" "$tmp/missing.scad" "$tmp/out.usdz"
+cmp -s "$tmp/before.usdz" "$tmp/out.usdz" || fail "failed export replaced preview"
+printf 'cube(10); import("missing.stl");\n' >"$tmp/missing.scad"
+reject_export "missing.stl" "$tmp/missing.scad" "$tmp/out.usdz"
+
 # SCAD input, default output path next to the input
 rm "$tmp/box.stl"
 swift "$here/usdz.swift" "$tmp/box.scad" >/dev/null

@@ -29,9 +29,20 @@ func run(_ args: [String], in dir: URL? = nil) {
   p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
   p.arguments = args
   if let dir { p.currentDirectoryURL = dir }
+  let log = Pipe()
+  p.standardError = log
   do { try p.run() } catch { die("could not run \(args[0]): \(error)") }
+  let messages = String(decoding: log.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
   p.waitUntilExit()
-  if p.terminationStatus != 0 { die("\(args[0]) failed with status \(p.terminationStatus)") }
+  if p.terminationStatus != 0 {
+    die("\(args[0]) failed with status \(p.terminationStatus)\n\(messages)")
+  }
+  if args[0] == "openscad" {
+    let problems = messages.split(separator: "\n").filter { $0.hasPrefix("WARNING:") || $0.hasPrefix("ERROR:") }
+    if !problems.isEmpty { die(problems.joined(separator: "\n")) }
+  } else if !messages.isEmpty {
+    FileHandle.standardError.write(Data(messages.utf8))
+  }
 }
 
 // MARK: - Arguments
@@ -219,7 +230,7 @@ case "scad":
   let model = tmp.appendingPathComponent("model.3mf")
   let overrides = defines.flatMap { ["-D", $0] }
   // lazy-union keeps top-level objects apart instead of fusing touching parts
-  run(["openscad", "--backend", "manifold", "--enable=lazy-union", "--colorscheme=\(colorScheme)", "-q"]
+  run(["openscad", "--backend", "manifold", "--enable=lazy-union", "--colorscheme=\(colorScheme)", "--hardwarnings"]
     + overrides + ["-o", model.path, input.path])
   load3MF(model)
 case "stl", "obj", "ply":
