@@ -15,7 +15,7 @@ import ModelIO
 
 // Faces meeting at less than this angle are smooth-shaded; sharper edges stay hard.
 let creaseAngleDegrees: Float = 30
-let defaultColor = SIMD3<Float>(0.16, 0.34, 0.46)
+let defaultColor = SIMD4<Float>(0.16, 0.34, 0.46, 1)
 
 var workDirectory: URL?
 func die(_ message: String) -> Never {
@@ -86,7 +86,7 @@ defer { try? FileManager.default.removeItem(at: tmp) }
 // MARK: - Triangles grouped by colour, welding identical positions
 
 struct Group {
-  let color: SIMD3<Float>
+  let color: SIMD4<Float>
   var points: [SIMD3<Float>] = []
   var pointIndex: [SIMD3<Float>: Int] = [:]
   var triangles: [SIMD3<Int>] = []
@@ -100,10 +100,10 @@ struct Group {
 }
 
 var groups: [Group] = [] // in order of first appearance
-var groupIndex: [SIMD3<Float>: Int] = [:]
+var groupIndex: [SIMD4<Float>: Int] = [:]
 
 // Adds a Z-up triangle to its colour's group, converting it to Y-up
-func addTriangle(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, color: SIMD3<Float>) {
+func addTriangle(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, color: SIMD4<Float>) {
   // Z-up -> Y-up: rotate -90 degrees about X
   func yUp(_ p: SIMD3<Float>) -> SIMD3<Float> { SIMD3(p.x, p.z, -p.y) }
   let g = groupIndex[color] ?? {
@@ -144,15 +144,18 @@ func loadMesh(_ url: URL) {
 
 // MARK: - Load an OpenSCAD 3MF, keeping colours
 
-// "#RRGGBB" or "#RRGGBBAA" (sRGB) -> linear RGB, which UsdPreviewSurface expects
-func linearColor(hex: String) -> SIMD3<Float>? {
+// "#RRGGBB" or "#RRGGBBAA" (sRGB) -> linear RGB and opacity, which UsdPreviewSurface expects
+func linearColor(hex: String) -> SIMD4<Float>? {
   let digits = hex.dropFirst()
-  guard hex.hasPrefix("#"), digits.count >= 6, let v = UInt32(digits.prefix(6), radix: 16) else { return nil }
+  guard hex.hasPrefix("#"), digits.count == 6 || digits.count == 8,
+    let v = UInt32(digits.prefix(6), radix: 16),
+    let alpha = UInt8(digits.count == 8 ? digits.suffix(2) : "FF", radix: 16)
+  else { return nil }
   func linear(_ byte: UInt32) -> Float {
     let c = Float(byte) / 255
     return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
   }
-  return SIMD3(linear(v >> 16 & 0xFF), linear(v >> 8 & 0xFF), linear(v & 0xFF))
+  return SIMD4(linear(v >> 16 & 0xFF), linear(v >> 8 & 0xFF), linear(v & 0xFF), Float(alpha) / 255)
 }
 
 // OpenSCAD paints faces cut by an uncoloured difference() with its colour scheme's
@@ -163,7 +166,7 @@ let cutFaceColor = "#9DCB51"
 // Reads the objects, vertices, triangles and base materials OpenSCAD writes. OpenSCAD
 // sets a triangle's colour with pid/p1; triangles without p1 are uncoloured.
 final class ThreeMFReader: NSObject, XMLParserDelegate {
-  var baseColors: [String: [SIMD3<Float>]] = [:] // basematerials id -> colour per index
+  var baseColors: [String: [SIMD4<Float>]] = [:] // basematerials id -> colour per index
   var currentBasesID: String?
   var vertices: [SIMD3<Float>] = []
   var failure: String?
@@ -313,6 +316,7 @@ func materialPrim(_ g: Group, _ i: Int) -> String {
               {
                   uniform token info:id = "UsdPreviewSurface"
                   color3f inputs:diffuseColor = (\(fmt(g.color.x)), \(fmt(g.color.y)), \(fmt(g.color.z)))
+                  float inputs:opacity = \(fmt(g.color.w))
                   float inputs:roughness = 0.55
                   float inputs:metallic = 0
                   token outputs:surface

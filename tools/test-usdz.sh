@@ -92,6 +92,18 @@ assert len(colors) == 3 and all(abs(a - b) < 1e-3 for c, e in zip(colors, expect
     f"colors {colors} != {expected}"
 ' || fail "colors"
 
+# Two materials with the same RGB can have different opacity.
+printf 'color("#1a1a1a", 0.35) cube(10); color("#1a1a1a") translate([20,0,0]) cube(5);\n' >"$tmp/alpha.scad"
+swift "$here/usdz.swift" "$tmp/alpha.scad" >/dev/null
+check_usdz "$tmp/alpha.usdz" "-12.5 12.5 0 10 -5 5"
+usdcat "$tmp/alpha.usdz" | python3 -c '
+import re, sys
+usda = sys.stdin.read()
+opacity = sorted(map(float, re.findall(r"float inputs:opacity = ([\d.]+)", usda)))
+assert usda.count("def Mesh ") == 2 and len(opacity) == 2, opacity
+assert abs(opacity[0] - 0.35) < 1/255 and opacity[1] == 1, opacity
+' || fail "opacity"
+
 # -D overrides reach OpenSCAD, including quoted strings
 printf 'shape = "box";\nw = shape == "wide" ? 40 : 10;\ntranslate([5, 5, 5]) cube([w, 20, 30]);\n' >"$tmp/param.scad"
 swift "$here/usdz.swift" -D 'shape="wide"' "$tmp/param.scad" "$tmp/wide.usdz" >/dev/null
