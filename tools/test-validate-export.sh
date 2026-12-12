@@ -81,4 +81,16 @@ expect units.3mf 'millimeter'
 expect missing.3mf 'rels'
 expect broken.3mf 'XML'
 grep -q '^OK .*plate.3mf' log || fail "continue after invalid files"
+# Check the print layouts both on disk and after re-exporting from source.
+mkdir rendered
+set --
+for model in led-control-box/led-control-box planetary-gearbox/planetary-gearbox planetary-gearbox/two-speed-gearbox; do
+  source_path="$here/../$model"
+  plate="rendered/${model##*/}.3mf"
+  openscad --backend manifold --enable=lazy-union --hardwarnings -D 'view="print"' \
+    -o "$plate" "$source_path.scad" >log 2>&1 || fail "render $model"
+  set -- "$@" "$source_path.3mf" "$plate"
+done
+swift -O "$here/validate-export.swift" "$@" >log 2>&1 || fail "print layouts"
+
 echo PASS
