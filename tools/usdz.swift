@@ -104,6 +104,8 @@ var groupIndex: [SIMD4<Float>: Int] = [:]
 
 // Adds a Z-up triangle to its colour's group, converting it to Y-up
 func addTriangle(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, color: SIMD4<Float>) {
+  guard [a, b, c].allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else { die("non-finite vertex") }
+  guard a != b, a != c, b != c else { return }
   // Z-up -> Y-up: rotate -90 degrees about X
   func yUp(_ p: SIMD3<Float>) -> SIMD3<Float> { SIMD3(p.x, p.z, -p.y) }
   let g = groupIndex[color] ?? {
@@ -250,15 +252,25 @@ let allPoints = groups.flatMap(\.points)
 let lo = allPoints.reduce(SIMD3<Float>(repeating: .infinity)) { pointwiseMin($0, $1) }
 let hi = allPoints.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
 let offset = SIMD3(-(lo.x + hi.x) / 2, -lo.y, -(lo.z + hi.z) / 2)
-for g in groups.indices { groups[g].points = groups[g].points.map { $0 + offset } }
+// Centring in Float can collapse a short edge. Check the final coordinates before computing normals.
+func faceNormal(_ points: [SIMD3<Float>], _ t: SIMD3<Int>) -> SIMD3<Double> {
+  let a = SIMD3<Double>(points[t.x])
+  return simd_cross(SIMD3<Double>(points[t.y]) - a, SIMD3<Double>(points[t.z]) - a)
+}
+
+for g in groups.indices {
+  let points = groups[g].points.map { $0 + offset }
+  groups[g].points = points
+  groups[g].triangles.removeAll { faceNormal(points, $0) == .zero }
+}
+groups.removeAll { $0.triangles.isEmpty }
+guard !groups.isEmpty else { die("no usable triangles in \(input.path)") }
 
 // MARK: - Crease-angle normals, one per face corner
 
 func creaseNormals(_ g: Group) -> [SIMD3<Float>] {
   let faceNormals = g.triangles.map { t -> SIMD3<Float> in
-    let n = simd_cross(g.points[t.y] - g.points[t.x], g.points[t.z] - g.points[t.x])
-    let len = simd_length(n)
-    return len > 0 ? n / len : .zero
+    SIMD3<Float>(simd_normalize(faceNormal(g.points, t)))
   }
   var facesAtPoint = [[Int]](repeating: [], count: g.points.count)
   for (f, t) in g.triangles.enumerated() {
@@ -281,7 +293,7 @@ func creaseNormals(_ g: Group) -> [SIMD3<Float>] {
 
 // MARK: - Write USDA and package
 
-func fmt(_ v: Float) -> String { String(format: "%g", v) }
+func fmt(_ v: Float) -> String { String(v) }
 func tuples(_ vs: [SIMD3<Float>]) -> String {
   vs.map { "(\(fmt($0.x)), \(fmt($0.y)), \(fmt($0.z)))" }.joined(separator: ", ")
 }

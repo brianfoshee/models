@@ -104,6 +104,32 @@ assert usda.count("def Mesh ") == 2 and len(opacity) == 2, opacity
 assert abs(opacity[0] - 0.35) < 1/255 and opacity[1] == 1, opacity
 ' || fail "opacity"
 
+# The bracket contains coincident vertices. The thin box exercises float serialization.
+check_faces() {
+  usdcat "$1" | python3 -c '
+import math, re, sys
+meshes = re.findall(r"def Mesh [^{]+{([^}]+)}", sys.stdin.read())
+assert meshes
+for mesh in meshes:
+    def array(name):
+        return re.search(name + r" = \[([^]]+)\]", mesh)[1]
+    def vectors(name):
+        return [tuple(map(float, p.split(","))) for p in re.findall(r"\(([^)]+)\)", array(name))]
+    points = vectors("points")
+    indices = list(map(int, array("faceVertexIndices").split(",")))
+    normals = vectors("normals")
+    assert len(indices) == len(normals) and len(indices) % 3 == 0
+    for i in range(0, len(indices), 3):
+        assert len({points[j] for j in indices[i:i+3]}) == 3, f"collapsed face {i//3}"
+    assert all(abs(math.hypot(*n) - 1) < 1e-5 for n in normals), "bad normals"
+' || fail "faces in $1"
+}
+swift "$here/usdz.swift" -D 'view="print"' "$here/../piano-mic-bar/piano-mic-bar.scad" "$tmp/bracket.usdz" >/dev/null
+check_faces "$tmp/bracket.usdz"
+printf 'cube(10); translate([1234,0,0]) cube([0.0002,10,1]);\n' >"$tmp/thin.scad"
+swift "$here/usdz.swift" "$tmp/thin.scad" >/dev/null
+check_faces "$tmp/thin.usdz"
+
 # -D overrides reach OpenSCAD, including quoted strings
 printf 'shape = "box";\nw = shape == "wide" ? 40 : 10;\ntranslate([5, 5, 5]) cube([w, 20, 30]);\n' >"$tmp/param.scad"
 swift "$here/usdz.swift" -D 'shape="wide"' "$tmp/param.scad" "$tmp/wide.usdz" >/dev/null
