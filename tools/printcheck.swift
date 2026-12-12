@@ -79,9 +79,10 @@ func warn(_ message: String) {
 
 var stlURL = input
 var openscadMessages: [Substring] = []
+let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 if inputType == "scad" {
-  let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-  try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+  try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: false)
+  atexit { try? FileManager.default.removeItem(at: tmp) }
   stlURL = tmp.appendingPathComponent("model.stl")
   let p = Process()
   p.executableURL = URL(fileURLWithPath: "/usr/bin/env")

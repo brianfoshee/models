@@ -47,6 +47,13 @@ expect_status 0 "block"
 expect_line '^20\.00 x 20\.00 x 10\.00 mm, 400 mm² on the bed$' "block summary"
 expect_line '^OK$' "block"
 
+# Render intermediates should disappear even when a warning causes exit(1).
+touch "$tmp/before-render"
+check 'cube(10); echo(nope);'
+expect_status 1 "render cleanup"
+leaks=$(find "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 2 -name model.stl -newer "$tmp/before-render")
+[ -z "$leaks" ] || fail "leaked temporary STL: $leaks"
+
 # A 40 mm bridge is reported with its span; a 10 mm one is fine
 check 'difference() { cube([50, 10, 10]); translate([5, -1, -1]) cube([40, 12, 6]); }'
 expect_status 0 "long bridge"
