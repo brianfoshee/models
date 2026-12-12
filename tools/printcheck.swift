@@ -244,9 +244,16 @@ for v in points.indices where points[v].z > bedZ + zTolerance && !visited.contai
       }
     }
   }
+  guard lowest else { continue }
   let around = Set(plateau.flatMap { vertexTriangles[$0] })
-  let facing = around.map { normals[$0].z }.reduce(0, +)
-  if lowest && facing < 0 { floating.append((points[v].z, plateau)) }
+  // A flat base determines the orientation directly. Sloping sides can cancel its normal.
+  let level = Set(plateau)
+  let faces = around.filter { i in
+    let t = tris[i]
+    return level.contains(t.x) && level.contains(t.y) && level.contains(t.z)
+  }
+  let facing = (faces.isEmpty ? around : faces).reduce(0.0) { $0 + normals[$1].z }
+  if facing < 0 { floating.append((points[v].z, plateau)) }
 }
 for f in floating.sorted(by: { $0.z < $1.z }) {
   error("floating at z=\(fmt(f.z, 2)) \(place(f.plateau)): needs support")

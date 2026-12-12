@@ -116,6 +116,11 @@ check 'cube(10); translate([30, 0, 15]) rotate([45, atan(1 / sqrt(2)), 0]) cube(
 expect_status 1 "floating corner"
 expect_line '^ERROR floating at z=10\.67 near \(30\.0, 0\.0\): needs support$' "floating corner"
 
+# The cone's side normals cancel its base normal when summed across the whole shell.
+check 'cube(10); translate([30, 0, 5]) cylinder(h=10, r1=5, r2=0, $fn=4);'
+expect_status 1 "floating cone"
+expect_line '^ERROR floating at z=5\.00 near \(30\.0, 0\.0\)' "floating cone"
+
 # The bottom of a pit is low but has material under it: a flat floor, or a cone's tip
 check 'difference() { cube(20); translate([5, 5, 3]) cube([10, 10, 20]); }'
 expect_line '^OK$' "pit floor"
