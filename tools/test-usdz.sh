@@ -40,6 +40,23 @@ expected="-5 5 0 30 -10 10"
 swift "$here/usdz.swift" "$tmp/box.stl" "$tmp/out.usdz" >/dev/null
 check_usdz "$tmp/out.usdz" "$expected"
 
+reject_export() {
+  message=$1
+  shift
+  if swift "$here/usdz.swift" "$@" >"$tmp/out.log" 2>"$tmp/err.log"; then
+    fail "unexpected success: $*"
+  fi
+  grep -q "$message" "$tmp/err.log" || fail "unexpected error: $(cat "$tmp/err.log")"
+}
+
+mkdir "$tmp/folder.usdz"
+touch "$tmp/folder.usdz/keep"
+reject_export "output" "$tmp/box.stl" "$tmp/folder.usdz"
+test -f "$tmp/folder.usdz/keep" || fail "output directory removed"
+reject_export "output" "$tmp/box.stl" "$tmp/box.stl"
+swift "$here/usdz.swift" "$tmp/box.stl" "$tmp/out.usdz" >/dev/null
+check_usdz "$tmp/out.usdz" "$expected"
+
 # SCAD input, default output path next to the input
 rm "$tmp/box.stl"
 swift "$here/usdz.swift" "$tmp/box.scad" >/dev/null

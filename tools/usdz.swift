@@ -17,7 +17,9 @@ import ModelIO
 let creaseAngleDegrees: Float = 30
 let defaultColor = SIMD3<Float>(0.16, 0.34, 0.46)
 
+var workDirectory: URL?
 func die(_ message: String) -> Never {
+  if let workDirectory { try? FileManager.default.removeItem(at: workDirectory) }
   FileHandle.standardError.write(Data("usdz: \(message)\n".utf8))
   exit(1)
 }
@@ -56,8 +58,18 @@ if !defines.isEmpty && input.pathExtension.lowercased() != "scad" {
   die("-D only applies to .scad input")
 }
 
+guard output.pathExtension.lowercased() == "usdz", !output.hasDirectoryPath else {
+  die("output must be a .usdz file")
+}
+if let attributes = try? FileManager.default.attributesOfItem(atPath: output.path),
+  attributes[.type] as? FileAttributeType != .typeRegular
+{
+  die("output must be a regular file")
+}
+
 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: false)
+workDirectory = tmp
 defer { try? FileManager.default.removeItem(at: tmp) }
 
 // MARK: - Triangles grouped by colour, welding identical positions
@@ -318,10 +330,15 @@ let usda = """
 
   """
 
-let layerName = output.deletingPathExtension().lastPathComponent + ".usda"
+let layerName = "model.usda"
 try usda.write(to: tmp.appendingPathComponent(layerName), atomically: true, encoding: .utf8)
-try? FileManager.default.removeItem(at: output)
-run(["usdzip", output.path, layerName], in: tmp)
+let archive = tmp.appendingPathComponent("model.usdz")
+run(["usdzip", archive.path, layerName], in: tmp)
+do {
+  try Data(contentsOf: archive, options: .mappedIfSafe).write(to: output, options: .atomic)
+} catch {
+  die("could not write output: \(error.localizedDescription)")
+}
 
 let size = hi - lo
 let triangleCount = groups.reduce(0) { $0 + $1.triangles.count }
